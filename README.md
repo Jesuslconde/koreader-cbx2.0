@@ -2,7 +2,7 @@
 
 A KOReader plugin that automatically detects and displays comic and manga panels one by one for a seamless reading experience on E-Ink devices. 
 
-No pre-processing, external scripts, or JSON files required—it analyzes the page on the fly.
+No pre-processing, external scripts, or JSON files required — it analyzes the page on the fly. Comics that carry **embedded CBXY panel metadata** use it instead, for exact, reproducible panels.
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/839285a6-00c0-4308-82cb-ba637a2e0284" width="300" alt="Demo GIF showing Dynamic Panel Zoom in action" style="border: 5px solid #ccc; border-radius: 4px;">
@@ -14,6 +14,49 @@ No pre-processing, external scripts, or JSON files required—it analyzes the pa
 - **⚡ Smart Pre-loading:** Renders the next panel in the background for zero-lag transitions.
 - **🔄 Reading Direction:** Supports Left-to-Right (Western) and Right-to-Left (Manga).
 - **🔍 Hold-to-Zoom Mode:** Long-press on any panel to instantly enter a free-zoom state with smart text padding to read cut-off speech bubbles or admire wide landscape art.
+- **📐 Embedded CBXY metadata (CBZ):** if a page ships authored panel geometry inside the file, those panels are used verbatim instead of being detected. No re-processing, no sidecar files.
+
+## Embedded CBXY metadata
+
+[CBXY](https://github.com/ngafar/cbxy) is an open format for authored panel
+geometry. A comic carries it as page documents in a reserved `cbxy/` directory
+that mirrors the page path:
+
+```text
+MyComic.cbz
+├── page-001.jpg
+├── page-002.jpg
+├── Art/page-003.png
+└── cbxy/
+    ├── page-001.json
+    ├── page-002.json
+    └── Art/page-003.json
+```
+
+```json
+{"page": "page-001.jpg", "width": 1680, "height": 2583,
+ "panels": [{"x": 0.035, "y": 0.058, "w": 0.388, "h": 0.286}]}
+```
+
+Behaviour:
+
+- Coordinates are normalized fractions with the origin at the top-left, and the
+  **array order is the reading order**. Authored panels are never re-sorted,
+  merged or divided — unlike detected ones.
+- A page **without** a document keeps the on-the-fly detector.
+- An explicit `"panels": []` means "show the whole page" and suppresses
+  detection for that page.
+- Malformed metadata is ignored and falls back to detection.
+- Only **CBZ** is supported for now (CBR/CBT later).
+- The panel you stop on is remembered per document, so reopening returns to it.
+  Progress sync (kosync) is page-level, as always.
+
+**Expected page order:** the page list matches MuPDF's CBZ reader exactly (same
+extension list, same case-insensitive natural sort), so `page-2.jpg` sorts
+before `page-10.jpg` and metadata lands on the right page.
+
+You can turn the feature off in **Panel Zoom → Embedded CBXY metadata → Prefer
+authored panels when present**.
 
 ## Installation
 1. Download the latest `dynamic_panelzoom.koplugin.zip` from [Releases](https://github.com/JorgeTheFox/koreader-dynamic-panelzoom/releases).
@@ -46,4 +89,16 @@ No pre-processing, external scripts, or JSON files required—it analyzes the pa
 ## Credits & License
 Inspired by Kaito0's [panelreader.koplugin](https://github.com/Kaito0/panelreader.koplugin), but built from scratch to use on-the-fly detection via Leptonica instead of pre-generated JSON files.
 
+Embedded CBXY support was contributed on top of that: authored metadata is used when present, detection when it is not.
+
 Licensed under the MIT License.
+
+## Tests
+
+The CBXY module has pure-Lua tests that run without KOReader:
+
+```bash
+lua tests/run.lua
+# without a JSON library installed:
+DKJSON_PATH=/path/to/dkjson.lua lua tests/run.lua
+```

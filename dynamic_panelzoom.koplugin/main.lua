@@ -13,6 +13,7 @@ local util = require("util")
 local json = require("json")
 local DataStorage = require("datastorage")
 local ConfirmBox = require("ui/widget/confirmbox")
+local Cbxy = require("cbxy")
 
 local USER_SETTINGS = {
     reading_direction_override = "ltr", -- User override for reading direction (rtl/ltr)
@@ -22,6 +23,7 @@ local USER_SETTINGS = {
     zoom_initial_scale = 1.2, -- Default 1.2x initial software scale for the free zoom mode
     panelzoom_tap_forward_zone = "auto", -- auto, left, or right
     experimental_panel_sorting_enabled = false,
+    prefer_cbxy_metadata = true, -- Use authored CBXY panels when the file carries them
 }
 
 local PanelZoomIntegration = WidgetContainer:extend{
@@ -43,6 +45,11 @@ local PanelZoomIntegration = WidgetContainer:extend{
     _original_ocr_menu_enabled = nil, -- Store original OCR menu state
     _original_genPanelZoomMenu = nil, -- Store original panel zoom menu function
     _json_available = false, -- Track if JSON is available for current document
+    _cbxy_reader = nil, -- CBXY reader for the current document
+    _cbxy_doc_path = nil,
+    _cbxy_available = false,
+    _panel_source = nil, -- "cbxy" | "detected" for the panels in use
+    _resume = nil, -- { page = n, index = m } remembered panel for this document
 }
 
 function PanelZoomIntegration:savePluginSettings()
@@ -124,7 +131,14 @@ function PanelZoomIntegration:init()
 
     -- Auto-detect JSON and integrate with Panel Zoom when document is opened
     self.onDocumentLoaded = function()
+        self:onCbxyDocumentLoaded()
         self:checkAndIntegratePanelZoom()
+    end
+
+    -- Remember the panel and release the archive when the document closes
+    self.onCloseDocument = function()
+        self:saveResumePosition()
+        self:closeCbxyReader()
     end
     
     -- Page change handler: event-driven panel transitions
@@ -161,6 +175,102 @@ function PanelZoomIntegration:getEffectiveReadingDirection()
     return "ltr"
 end
 
+-- === Embedded CBXY metadata =================================================
+-- A comic can carry authored panel geometry in a `cbxy/` directory inside the
+-- archive. When a page has it, those panels are used verbatim (authored order,
+-- no re-sorting); pages without metadata keep the on-the-fly detector.
+
+function PanelZoomIntegration:onCbxyDocumentLoaded()
+    self._panel_source = nil
+    self._resume = nil
+    self:closeCbxyReader()
+    if self.ui and self.ui.doc_settings then
+        self._resume = self.ui.doc_settings:readSetting("dynamic_panelzoom_resume")
+    end
+end
+
+function PanelZoomIntegration:candidateDocumentPath()
+    local doc = self.ui and self.ui.document
+    return doc and doc.file or nil
+end
+
+-- CBXY is supported for CBZ in this version. CBR/CBT could be added once the
+-- archive reader and MuPDF's page ordering are verified for them.
+function PanelZoomIntegration:isCbxyCandidate()
+    local path = self:candidateDocumentPath()
+    if not path then return false end
+    if not (self.ui.document.info and self.ui.document.info.has_pages) then return false end
+    return path:lower():match("%.cbz$") ~= nil
+end
+
+function PanelZoomIntegration:closeCbxyReader()
+    if self._cbxy_reader then
+        self._cbxy_reader:close()
+    end
+    self._cbxy_reader = nil
+    self._cbxy_doc_path = nil
+    self._cbxy_available = false
+end
+
+function PanelZoomIntegration:cbxyReader()
+    local path = self:candidateDocumentPath()
+    if not path or not self:isCbxyCandidate() then return nil end
+    if self._cbxy_reader and self._cbxy_doc_path == path then
+        return self._cbxy_reader
+    end
+    self:closeCbxyReader()
+    local reader = Cbxy.Reader:new()
+    if not reader:open(path) then
+        return nil
+    end
+    self._cbxy_reader = reader
+    self._cbxy_doc_path = path
+    return reader
+end
+
+function PanelZoomIntegration:refreshCbxyState()
+    local reader = self:cbxyReader()
+    local available = reader ~= nil and reader:hasMetadata()
+    if available ~= self._cbxy_available then
+        if available then
+            logger.info(string.format(
+                "DynamicPanelZoom: CBXY metadata found (%d pages, %d documents)",
+                reader:pageCount(), reader:metadataCount()))
+        else
+            logger.info("DynamicPanelZoom: no CBXY metadata in this document")
+        end
+    end
+    self._cbxy_available = available
+end
+
+--[[--
+Authored panels for [page], or nil when the page has no CBXY document (in which
+case detection runs as usual). An empty list is authoritative: show whole pages.
+--]]
+function PanelZoomIntegration:cbxyPanelsFor(page)
+    if not self.prefer_cbxy_metadata then return nil end
+    local reader = self:cbxyReader()
+    if not reader then return nil end
+    return reader:panelsForPage(page)
+end
+
+function PanelZoomIntegration:saveResumePosition()
+    if not self.ui or not self.ui.doc_settings then return end
+    if not self._current_imgviewer then return end
+    local page = self:getSafePageNumber()
+    local index = self.current_panel_index
+    if not page or not index or index < 1 or index > #self.current_panels then return end
+    self.ui.doc_settings:saveSetting("dynamic_panelzoom_resume", { page = page, index = index })
+end
+
+function PanelZoomIntegration:resumePanelIndex(page, count)
+    local resume = self._resume
+    if type(resume) ~= "table" or resume.page ~= page then return 1 end
+    local index = tonumber(resume.index)
+    if not index then return 1 end
+    return math.max(1, math.min(count, math.floor(index)))
+end
+
 -- Check if document is compatible and integrate with Panel Zoom automatically
 function PanelZoomIntegration:checkAndIntegratePanelZoom()
     if not self.ui.document then return end
@@ -169,7 +279,8 @@ function PanelZoomIntegration:checkAndIntegratePanelZoom()
     if not doc_path then return end
     
     -- Dynamic Panel Zoom is always available, we just integrate it
-    self._json_available = true -- we fake it to keep the integration flag happy
+    self._json_available = true -- on-the-fly detection is always able to produce panels
+    self:refreshCbxyState()
     self:integrateWithPanelZoom()
     logger.info("DynamicPanelZoom: Auto-integration enabled")
 end
@@ -379,6 +490,8 @@ end
 
 function PanelZoomIntegration:closeViewer()
     if self._current_imgviewer then
+        -- Remember where we were before tearing the viewer down
+        self:saveResumePosition()
         -- Ensure E-Ink refresh suppression is restored if we were mid-page-change
         if UIManager.currently_scrolling then
             UIManager.currently_scrolling = false
@@ -781,9 +894,8 @@ function PanelZoomIntegration:onIntegratedPanelZoom(arg, ges)
     end
 
     if #self.current_panels > 0 then
-        -- Initial launch of Panel Viewer on a page
-        -- In LTR, start at index 1 (top-left). In RTL, start at index 1 (top-right).
-        self.current_panel_index = 1
+        -- Resume the panel this document was left on, when it belongs to this page.
+        self.current_panel_index = self:resumePanelIndex(current_page, #self.current_panels)
         return self:displayCurrentPanel()
     end
 
@@ -797,7 +909,20 @@ function PanelZoomIntegration:importToggleZoomPanels()
     
     local page_idx = self:getSafePageNumber()
     local reading_dir = self:getEffectiveReadingDirection()
-    
+
+    -- Authored CBXY panels win over detection. They are used verbatim: the array
+    -- order is the reading order the author chose, so it must not be re-sorted,
+    -- merged or divided like detected boxes are.
+    local cbxy_panels = self:cbxyPanelsFor(page_idx)
+    if cbxy_panels ~= nil then
+        self.current_panels = cbxy_panels
+        self._panel_source = "cbxy"
+        logger.info(string.format(
+            "DynamicPanelZoom: page %d uses %d authored CBXY panels", page_idx, #cbxy_panels))
+        return
+    end
+    self._panel_source = "detected"
+
     -- The cache key must now include reading_dir, otherwise flipping direction
     -- uses the old cached layout where panel 1 meant LTR/top-left instead of RTL/top-right.
     if not self._panel_cache[doc_path] then self._panel_cache[doc_path] = {} end
@@ -1706,8 +1831,61 @@ function PanelZoomIntegration:setupPanelZoomMenuIntegration()
                 separator = true,
             })
             
-            -- Add Experimental features
+            -- Embedded CBXY metadata
             table.insert(menu_items, 5, {
+                text = _("Embedded CBXY metadata"),
+                sub_item_table = {
+                    {
+                        text_func = function()
+                            if not self:isCbxyCandidate() then
+                                return _("Not a CBZ file")
+                            end
+                            local reader = self:cbxyReader()
+                            if reader and reader:hasMetadata() then
+                                return string.format(_("Found: %d documents"), reader:metadataCount())
+                            end
+                            return _("No CBXY metadata found")
+                        end,
+                        enabled_func = function() return false end,
+                    },
+                    {
+                        text_func = function()
+                            if self._panel_source == "cbxy" then
+                                return string.format(_("This page: %d authored panels"), #self.current_panels)
+                            elseif self._panel_source == "detected" then
+                                return _("This page: detected panels")
+                            end
+                            return _("This page: open panel view once to see")
+                        end,
+                        enabled_func = function() return false end,
+                    },
+                    {
+                        text = _("Prefer authored panels when present"),
+                        checked_func = function() return self.prefer_cbxy_metadata end,
+                        callback = function()
+                            self.prefer_cbxy_metadata = not self.prefer_cbxy_metadata
+                            self:invalidatePanelCache()
+                            self:savePluginSettings()
+                        end,
+                    },
+                    {
+                        text = _("Re-read metadata now"),
+                        callback = function()
+                            self:closeCbxyReader()
+                            self:refreshCbxyState()
+                            self:invalidatePanelCache()
+                            UIManager:show(InfoMessage:new{
+                                text = _("CBXY metadata re-read."),
+                                timeout = 2,
+                            })
+                        end,
+                    },
+                },
+                separator = true,
+            })
+
+            -- Add Experimental features
+            table.insert(menu_items, 6, {
                 text = _("Experimental features"),
                 sub_item_table = {
                     {
@@ -1725,7 +1903,7 @@ function PanelZoomIntegration:setupPanelZoomMenuIntegration()
             })
 
             -- Add Reset defaults option
-            table.insert(menu_items, 6, {
+            table.insert(menu_items, 7, {
                 text = _("Reset PanelZoom settings to default"),
                 callback = function()
                     self:resetSettingsToDefault()
