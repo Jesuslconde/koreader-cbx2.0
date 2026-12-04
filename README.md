@@ -20,6 +20,7 @@ No pre-processing, external scripts, or JSON files required — it analyzes the 
 - **💾 Persistent settings:** every option is saved to the plugin's `settings.json` and restored on the next launch, with a one-tap reset to defaults.
 - **🧪 Experimental Z-pattern sorting:** optional row-major ordering for irregular page layouts.
 - **🖥️ E-Ink friendly:** the full-screen viewer suppresses repaints and avoids full-page flashes.
+- **🌓 White or black panel background:** choose the color behind the panel; black also colors the frame/mask around the image for comfortable reading in the dark.
 - **📐 Embedded CBXY metadata (CBZ):** if a page ships authored panel geometry inside the file, those panels are used verbatim instead of being detected. No re-processing, no sidecar files.
 - **↔️ Landscape rows:** on a wide screen, the panels of a row are shown together as one unit instead of one narrow strip at a time.
 
@@ -124,6 +125,7 @@ Portrait behaviour is unchanged.
 5. **Standard panel settings** (Optional):
    - **Landscape: group each row into one view:** on a wide screen, show all panels of a row as one unit (see below).
    - **Show adjacent page content:** Toggle whether parts of the page outside the current panel are masked or visible. On a very tall phone screen this used to grow a wide panel by 2–3×, pulling in the rows above and below; growth is now capped at 20% per side, so it only adds a little context.
+   - **Panel background:** choose **White** (default) or **Black** for the area around the panel. The frame/mask around the image follows the same color; black is easier on the eyes when reading in the dark.
    - **Padding around panel:** Adds a margin (`0%` to `10%`) around the detected panel for the standard panel view.
 6. **Hold-to-Zoom settings** (Optional):
    - **Hold-to-Zoom padding:** Adds a safe margin (`2%` to `20%`) around the detected panel to capture overlapping speech bubbles when long-pressing.
