@@ -307,13 +307,13 @@ the viewer (panel_viewer.lua) and any remaining external change resyncs here.
 --]]
 function PanelZoomIntegration:handlePageUpdate(new_page_no)
     if self._is_changing_page then
-        self:_onPageChangeComplete(new_page_no)
+        self:_onPageChangeComplete(new_page_no, self._page_change_diff)
     elseif self._current_imgviewer and new_page_no and new_page_no ~= self.last_page_seen then
         logger.info(string.format(
             "DynamicPanelZoom: page changed outside the plugin to %d, resyncing", new_page_no))
-        self._page_change_diff =
-            (new_page_no > (self.last_page_seen or new_page_no)) and 1 or -1
-        self:_onPageChangeComplete(new_page_no)
+        local diff = (new_page_no > (self.last_page_seen or new_page_no)) and 1 or -1
+        self._page_change_diff = diff
+        self:_onPageChangeComplete(new_page_no, diff)
     else
         self:checkAndIntegratePanelZoom()
     end
@@ -859,7 +859,7 @@ function PanelZoomIntegration:changePage(diff)
         logger.info(string.format("DynamicPanelZoom: Used %s key event as fallback", key))
         -- Since key events may not trigger onPageUpdate synchronously,
         -- schedule the completion handler ourselves.
-        self:_onPageChangeComplete(nil)
+        self:_onPageChangeComplete(nil, diff)
     end
 end
 
@@ -867,7 +867,15 @@ end
 -- directly from changePage() fallback path. Uses nextTick to ensure all
 -- other PageUpdate handlers (ReaderView, ReaderZooming, etc.) have finished
 -- processing before we load our panel.
-function PanelZoomIntegration:_onPageChangeComplete(new_page_no)
+--
+-- [diff] is resolved *before* the deferred callback. Reading the mutable
+-- _page_change_diff from inside nextTick was wrong: when one turn delivers
+-- more than one PageUpdate, the first completion clears the field and the
+-- second one falls back to +1. A backward turn then landed on the first panel
+-- of the previous page instead of the last.
+function PanelZoomIntegration:_onPageChangeComplete(new_page_no, diff)
+    diff = diff or self._page_change_diff or 1
+
     UIManager:nextTick(function()
         -- Restore normal refresh behavior now that we're ready to show our panel
         UIManager.currently_scrolling = false
@@ -875,7 +883,6 @@ function PanelZoomIntegration:_onPageChangeComplete(new_page_no)
         UIManager:avoidFlashOnNextRepaint()
 
         local new_page = new_page_no or self:getSafePageNumber()
-        local diff = self._page_change_diff or 1
         logger.info(string.format("DynamicPanelZoom: Page change complete - page %d (diff: %d)", new_page, diff))
         self.last_page_seen = new_page
 
