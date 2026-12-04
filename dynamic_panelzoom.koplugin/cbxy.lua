@@ -36,10 +36,18 @@ local logger = require("logger")
 
 local Cbxy = {}
 
--- Extensions MuPDF treats as pages (mupdf: source/cbz/mucbz.c, `cbz_ext_list`).
+-- Extensions MuPDF treats as pages.
+--
+-- The first 21 come from mupdf: source/cbz/mucbz.c (`cbz_ext_list`). `.webp` is
+-- NOT in that upstream list, but the MuPDF bundled with KOReader 2026.07.1 does
+-- accept it — verified by opening a CBZ with one page per candidate extension:
+-- 22 accepted, avif/heic/heif/jxl/jfif rejected. Missing `.webp` here is what
+-- silently disabled CBXY for a whole library of webp comics, so keep this list
+-- in sync with the reader and let the page-count guard in main.lua catch drift.
 local PAGE_EXTENSIONS = {
     "bmp", "gif", "hdp", "j2k", "jb2", "jbig2", "jp2", "jpeg", "jpg", "jpx",
     "jxr", "pam", "pbm", "pgm", "pkm", "png", "pnm", "ppm", "tif", "tiff", "wdp",
+    "webp",
 }
 
 local METADATA_DIR = "cbxy/"

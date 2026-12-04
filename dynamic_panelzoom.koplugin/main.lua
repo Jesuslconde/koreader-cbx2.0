@@ -26,6 +26,7 @@ local USER_SETTINGS = {
     experimental_panel_sorting_enabled = false,
     prefer_cbxy_metadata = true, -- Use authored CBXY panels when the file carries them
     landscape_group_rows = true, -- In landscape, show one row of panels per view
+    smart_fill_max_expand = 0.20, -- Cap how far smart fill grows a panel, per side
 }
 
 local PanelZoomIntegration = WidgetContainer:extend{
@@ -233,6 +234,21 @@ function PanelZoomIntegration:cbxyReader()
     if not reader:open(path) then
         return nil
     end
+
+    -- A page index only maps to the right file name if our page list matches the
+    -- reader's. If they disagree (say MuPDF starts accepting an extension we do
+    -- not list), panels would land on the wrong pages: refuse to use CBXY rather
+    -- than show the wrong artwork, and say why in the log.
+    local doc_pages = self.ui.document and self.ui.document.getPageCount
+        and self.ui.document:getPageCount() or nil
+    if doc_pages and reader:pageCount() ~= doc_pages then
+        logger.warn(string.format(
+            "DynamicPanelZoom: CBXY page count mismatch (archive %d, reader %d) — disabling CBXY for this file; update the extension list in cbxy.lua",
+            reader:pageCount(), doc_pages))
+        reader:close()
+        return nil
+    end
+
     self._cbxy_reader = reader
     self._cbxy_doc_path = path
     return reader
@@ -1426,24 +1442,33 @@ function PanelZoomIntegration:panelToRect(panel, dim, apply_margin_percent)
         local screen_ratio = screen_width / screen_height
         local rect_ratio = render_rect.w / render_rect.h
 
+        -- Smart fill grows the crop until it matches the screen's aspect ratio.
+        -- On a tall phone (~0.46) a wide panel would have to grow ~2.5x in height,
+        -- which pulls whole neighbouring rows into view — the opposite of focusing
+        -- on one panel. Cap the growth per side so it only ever adds a little
+        -- context (on a 4:3 e-ink screen the cap is never reached).
+        local max_expand = self.smart_fill_max_expand or 0.20
+
         if rect_ratio > screen_ratio then
-            -- Panel is wider than screen: Need to expand vertically (height)
+            -- Panel is wider than screen: expand vertically (height)
             local target_new_h = render_rect.w / screen_ratio
             local total_expansion_needed = target_new_h - render_rect.h
+            total_expansion_needed = math.min(total_expansion_needed, 2 * max_expand * render_rect.h)
             local expansion_per_side = total_expansion_needed / 2
-            
-            -- V4: Apply expansion symmetrically WITHOUT clamping to document bounds
+
+            -- Apply expansion symmetrically WITHOUT clamping to document bounds
             -- This allows render_rect.y to be negative and render_rect.h to exceed dim.h
             render_rect.y = render_rect.y - expansion_per_side
             render_rect.h = render_rect.h + (expansion_per_side * 2)
-            
+
         elseif rect_ratio < screen_ratio then
-            -- Panel is taller than screen: Need to expand horizontally (width)
+            -- Panel is taller than screen: expand horizontally (width)
             local target_new_w = render_rect.h * screen_ratio
             local total_expansion_needed = target_new_w - render_rect.w
+            total_expansion_needed = math.min(total_expansion_needed, 2 * max_expand * render_rect.w)
             local expansion_per_side = total_expansion_needed / 2
-            
-            -- V4: Apply expansion symmetrically WITHOUT clamping to document bounds
+
+            -- Apply expansion symmetrically WITHOUT clamping to document bounds
             -- This allows render_rect.x to be negative and render_rect.w to exceed dim.w
             render_rect.x = render_rect.x - expansion_per_side
             render_rect.w = render_rect.w + (expansion_per_side * 2)

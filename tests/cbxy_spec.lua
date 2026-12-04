@@ -36,15 +36,19 @@ test("accepts the extensions MuPDF renders", function()
     assert_true(Cbxy.isPageEntry("page-001.JPEG"))
     assert_true(Cbxy.isPageEntry("a/b/page-001.png"))
     assert_true(Cbxy.isPageEntry("page-001.tiff"))
+    -- KOReader 2026.07.1's MuPDF accepts webp even though upstream cbz_ext_list
+    -- does not list it; a library of webp comics must still find its pages.
+    assert_true(Cbxy.isPageEntry("page-001.webp"))
+    assert_true(Cbxy.isPageEntry("001.WEBP"))
 end)
 
 test("rejects non-page entries", function()
     assert_true(not Cbxy.isPageEntry("cbxy/page-001.json"), "metadata is not a page")
     assert_true(not Cbxy.isPageEntry("ComicInfo.xml"), "sidecar xml is not a page")
     assert_true(not Cbxy.isPageEntry("README"), "no extension")
-    -- webp is deliberately absent: MuPDF's cbz_ext_list does not include it, so a
-    -- webp entry is not a page there either.
-    assert_true(not Cbxy.isPageEntry("page-001.webp"), "webp is not in MuPDF's list")
+    -- Formats this MuPDF build does not open.
+    assert_true(not Cbxy.isPageEntry("page-001.avif"), "avif")
+    assert_true(not Cbxy.isPageEntry("page-001.jxl"), "jxl")
 end)
 
 test("mirrors MuPDF's last-dot rule for dotted folders", function()

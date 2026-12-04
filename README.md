@@ -94,7 +94,8 @@ Portrait behaviour is unchanged.
    - **Left-to-Right (LTR)** for Western comics
    - **Right-to-Left (RTL)** for Manga/Eastern comics
 4. **Standard panel settings** (Optional):
-   - **Show adjacent page content:** Toggle whether parts of the page outside the current panel are masked or visible.
+   - **Show adjacent page content:** Toggle whether parts of the page outside the current panel are masked or visible. On a very tall phone screen this used to grow a wide panel by 2–3×, pulling in the rows above and below; growth is now capped at 20% per side, so it only adds a little context.
+   - **Landscape: group each row into one view:** on a wide screen, show all panels of a row as one unit (see below).
    - **Padding around panel:** Adds a margin (`0%` to `10%`) around the detected panel for the standard panel view.
 5. **Hold-to-Zoom settings** (Optional):
    - **Hold-to-Zoom padding:** Adds a safe margin (`2%` to `20%`) around the detected panel to capture overlapping speech bubbles when long-pressing.
