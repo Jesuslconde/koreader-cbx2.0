@@ -3,5 +3,5 @@ return {
     fullname = "Dynamic Panel Zoom",
     description = "Enhanced comic reading with dynamic panel detection, embedded CBXY metadata and panel-by-panel navigation",
     author = "KOReader Community",
-    version = "1.8.0",
+    version = "1.9.0",
 }

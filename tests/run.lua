@@ -80,6 +80,8 @@ end
 
 io.write("CBXY tests (json: " .. (json and "yes" or "no") .. ")\n")
 dofile(here .. "/cbxy_spec.lua")
+io.write("\nRow grouping tests\n")
+dofile(here .. "/rowgroups_spec.lua")
 
 io.write(string.format("\n%d passed, %d skipped, %d failed\n", passed, skipped, failures))
 os.exit(failures == 0 and 0 or 1)

@@ -15,12 +15,16 @@ No pre-processing, external scripts, or JSON files required — it analyzes the 
 - **🔄 Reading Direction:** Supports Left-to-Right (Western) and Right-to-Left (Manga).
 - **🔍 Hold-to-Zoom Mode:** Long-press on any panel to instantly enter a free-zoom state with smart text padding to read cut-off speech bubbles or admire wide landscape art.
 - **📐 Embedded CBXY metadata (CBZ):** if a page ships authored panel geometry inside the file, those panels are used verbatim instead of being detected. No re-processing, no sidecar files.
+- **↔️ Landscape rows:** on a wide screen, the panels of a row are shown together as one unit instead of one narrow strip at a time.
 
 ## Embedded CBXY metadata
 
 [CBXY](https://github.com/ngafar/cbxy) is an open format for authored panel
-geometry. A comic carries it as page documents in a reserved `cbxy/` directory
-that mirrors the page path:
+geometry. This plugin reads the **embedded** layout: page documents live in a
+reserved `cbxy/` directory inside the comic, mirroring the page path. (The
+published CBXY v0.1.0 specification describes a *sidecar* `.cbxy` file instead;
+embedding is the direction proposed for v0.2, because a sidecar has to be
+imported, exported and kept in sync by every library manager.)
 
 ```text
 MyComic.cbz
@@ -57,6 +61,26 @@ before `page-10.jpg` and metadata lands on the right page.
 
 You can turn the feature off in **Panel Zoom → Embedded CBXY metadata → Prefer
 authored panels when present**.
+
+## Landscape: one row per view
+
+On a portrait screen a single panel fills the display, so one panel per view is
+right. On a landscape screen the same panel becomes a narrow strip in the
+middle, wasting most of it; the natural unit there is **the row**.
+
+With **Standard panel settings → Landscape: group each row into one view** (on by
+default) the panels the author laid out side by side are shown together:
+
+- a row is detected from geometry: panels whose vertical centres are close
+  (relative to the median panel height) belong together;
+- the row's box is the union of its panels, so the gutter and any speech bubbles
+  between them come along;
+- a panel much taller than the rest (one that spans two rows) is kept as its own
+  unit, so it doesn't swallow a row and a half;
+- turning the device rebuilds the units automatically.
+
+This applies to detected panels too, and it only ever runs in landscape.
+Portrait behaviour is unchanged.
 
 ## Installation
 1. Download the latest `dynamic_panelzoom.koplugin.zip` from [Releases](https://github.com/JorgeTheFox/koreader-dynamic-panelzoom/releases).

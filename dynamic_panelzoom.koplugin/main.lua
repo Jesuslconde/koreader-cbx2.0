@@ -14,6 +14,7 @@ local json = require("json")
 local DataStorage = require("datastorage")
 local ConfirmBox = require("ui/widget/confirmbox")
 local Cbxy = require("cbxy")
+local RowGroups = require("rowgroups")
 
 local USER_SETTINGS = {
     reading_direction_override = "ltr", -- User override for reading direction (rtl/ltr)
@@ -24,6 +25,7 @@ local USER_SETTINGS = {
     panelzoom_tap_forward_zone = "auto", -- auto, left, or right
     experimental_panel_sorting_enabled = false,
     prefer_cbxy_metadata = true, -- Use authored CBXY panels when the file carries them
+    landscape_group_rows = true, -- In landscape, show one row of panels per view
 }
 
 local PanelZoomIntegration = WidgetContainer:extend{
@@ -153,6 +155,14 @@ function PanelZoomIntegration:init()
             self:checkAndIntegratePanelZoom()
         end
     end
+
+    -- Rotating changes the natural unit (a whole row in landscape), so the cached
+    -- panels must be rebuilt. nextTick: let ReaderRotation update the screen first.
+    self.onSetRotationMode = function()
+        UIManager:nextTick(function()
+            self:invalidatePanelCache()
+        end)
+    end
     
     -- Optional: Re-render current panel if document settings change
     self.onSettingsUpdate = function()
@@ -269,6 +279,30 @@ function PanelZoomIntegration:resumePanelIndex(page, count)
     local index = tonumber(resume.index)
     if not index then return 1 end
     return math.max(1, math.min(count, math.floor(index)))
+end
+
+function PanelZoomIntegration:isLandscape()
+    return Screen:getWidth() > Screen:getHeight()
+end
+
+--[[--
+Turns the page's panels into the units shown in panel view.
+
+In portrait that is one panel per view. In landscape the display is wide, so a
+single panel becomes a narrow strip; grouping the panels of a row produces a unit
+that fills the screen instead.
+--]]
+function PanelZoomIntegration:maybeGroupRows(panels)
+    if not panels or #panels < 2 then return panels end
+    if not self.landscape_group_rows then return panels end
+    if not self:isLandscape() then return panels end
+
+    local grouped = RowGroups.group(panels)
+    if #grouped < #panels then
+        logger.info(string.format(
+            "DynamicPanelZoom: landscape row grouping %d panels -> %d units", #panels, #grouped))
+    end
+    return grouped
 end
 
 -- Check if document is compatible and integrate with Panel Zoom automatically
@@ -906,49 +940,51 @@ end
 function PanelZoomIntegration:importToggleZoomPanels()
     local doc_path = self.ui.document.file
     if not doc_path then return end
-    
+
     local page_idx = self:getSafePageNumber()
     local reading_dir = self:getEffectiveReadingDirection()
+    -- The orientation changes what a "unit" is (a row instead of a panel), so it
+    -- is part of the cache key: the same page must not collide across rotations.
+    local cache_key = reading_dir .. (self:isLandscape() and ":landscape" or ":portrait")
 
+    if not self._panel_cache[doc_path] then self._panel_cache[doc_path] = {} end
+    if not self._panel_cache[doc_path][cache_key] then self._panel_cache[doc_path][cache_key] = {} end
+
+    if self._panel_cache[doc_path][cache_key][page_idx] then
+        logger.info(string.format("DynamicPanelZoom: Using cached %s panels for page %d", cache_key, page_idx))
+        self.current_panels = self._panel_cache[doc_path][cache_key][page_idx]
+        return
+    end
+
+    local panels
     -- Authored CBXY panels win over detection. They are used verbatim: the array
     -- order is the reading order the author chose, so it must not be re-sorted,
     -- merged or divided like detected boxes are.
     local cbxy_panels = self:cbxyPanelsFor(page_idx)
     if cbxy_panels ~= nil then
-        self.current_panels = cbxy_panels
+        panels = cbxy_panels
         self._panel_source = "cbxy"
         logger.info(string.format(
-            "DynamicPanelZoom: page %d uses %d authored CBXY panels", page_idx, #cbxy_panels))
-        return
+            "DynamicPanelZoom: page %d uses %d authored CBXY panels", page_idx, #panels))
+    else
+        self._panel_source = "detected"
+        logger.info(string.format("DynamicPanelZoom: Analyzing page %d for %s panels dynamically", page_idx, reading_dir))
+        if self.experimental_panel_sorting_enabled then
+            panels = self:analyzePageForPanelsExperimental(page_idx)
+        else
+            panels = self:analyzePageForPanels(page_idx)
+        end
     end
-    self._panel_source = "detected"
 
-    -- The cache key must now include reading_dir, otherwise flipping direction
-    -- uses the old cached layout where panel 1 meant LTR/top-left instead of RTL/top-right.
-    if not self._panel_cache[doc_path] then self._panel_cache[doc_path] = {} end
-    if not self._panel_cache[doc_path][reading_dir] then self._panel_cache[doc_path][reading_dir] = {} end
-    
-    -- Check if we already have panels for this page cached in memory FOR THIS READING DIR
-    if self._panel_cache[doc_path][reading_dir][page_idx] then
-        logger.info(string.format("DynamicPanelZoom: Using cached %s panels for page %d", reading_dir, page_idx))
-        self.current_panels = self._panel_cache[doc_path][reading_dir][page_idx]
-        return
-    end
-    
-    logger.info(string.format("DynamicPanelZoom: Analyzing page %d for %s panels dynamically", page_idx, reading_dir))
-    if self.experimental_panel_sorting_enabled then
-        self.current_panels = self:analyzePageForPanelsExperimental(page_idx)
+    panels = self:maybeGroupRows(panels)
+    self.current_panels = panels
+    self._panel_cache[doc_path][cache_key][page_idx] = panels
+
+    if #panels > 0 then
+        logger.info(string.format(
+            "DynamicPanelZoom: %d units for page %d (%s, %s)", #panels, page_idx, self._panel_source, cache_key))
     else
-        self.current_panels = self:analyzePageForPanels(page_idx)
-    end
-    
-    -- Cache it for this document and page and direction
-    self._panel_cache[doc_path][reading_dir][page_idx] = self.current_panels
-    
-    if #self.current_panels > 0 then
-        logger.info(string.format("DynamicPanelZoom: SUCCESS! Detected %d panels for page %d (%s)", #self.current_panels, page_idx, reading_dir))
-    else
-        logger.warn(string.format("DynamicPanelZoom: No panels detected on page %d", page_idx))
+        logger.warn(string.format("DynamicPanelZoom: No panels on page %d", page_idx))
     end
 end
 
@@ -1735,6 +1771,16 @@ function PanelZoomIntegration:setupPanelZoomMenuIntegration()
             table.insert(menu_items, 3, {
                 text = _("Standard panel settings"),
                 sub_item_table = {
+                    {
+                        text = _("Landscape: group each row into one view"),
+                        help_text = _("On a wide screen a single panel is a narrow strip. With this on, all panels of a row are shown together as one unit. Portrait keeps one panel per view."),
+                        checked_func = function() return self.landscape_group_rows end,
+                        callback = function()
+                            self.landscape_group_rows = not self.landscape_group_rows
+                            self:invalidatePanelCache()
+                            self:savePluginSettings()
+                        end,
+                    },
                     {
                         text = _("Show adjacent page content"),
                         checked_func = function() return self.show_adjacent_panels end,
