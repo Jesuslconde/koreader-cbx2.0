@@ -78,7 +78,9 @@ function _G.skip(name, reason)
     error({ skip = true, reason = reason }, 0)
 end
 
-io.write("CBXY tests (json: " .. (json and "yes" or "no") .. ")\n")
+io.write("Page navigation tests\n")
+dofile(here .. "/page_navigation_spec.lua")
+io.write("\nCBXY tests (json: " .. (json and "yes" or "no") .. ")\n")
 dofile(here .. "/cbxy_spec.lua")
 io.write("\nRow grouping tests\n")
 dofile(here .. "/rowgroups_spec.lua")
