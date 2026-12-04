@@ -89,6 +89,24 @@ test("keeps authored order and geometry", function()
     assert_near(0.00, doc.panels[2].x, "second panel")
 end)
 
+test("keeps the optional reading direction", function()
+    local doc = Cbxy.fromTable({
+        readingDirection = "rtl",
+        panels = { { x = 0, y = 0, w = 1, h = 1 } },
+    })
+    assert_eq("rtl", doc.reading_direction, "rtl")
+
+    doc = Cbxy.fromTable({ panels = {} })
+    assert_nil(doc.reading_direction, "absent")
+    assert_eq(0, #doc.panels, "whole page still valid")
+
+    doc = Cbxy.fromTable({ readingDirection = "ttb", panels = {} })
+    assert_eq("ttb", doc.reading_direction, "ttb")
+
+    doc = Cbxy.fromTable({ readingDirection = "sideways", panels = {} })
+    assert_nil(doc.reading_direction, "unknown value ignored")
+end)
+
 test("clamps boxes to the page", function()
     local doc = Cbxy.fromTable({ panels = { { x = -0.2, y = 0.9, w = 1.5, h = 0.5 } } })
     local p = doc.panels[1]
@@ -166,7 +184,10 @@ local CONTENT = {
     ["cbxy/page-001.json"] = fixture("page-001.json"),
     ["cbxy/page-002.json"] = '{"panels": []}',
     ["cbxy/page-003.json"] = '{"panels": [{"x": 0.1, "y": 0.1, "w": 0.8, "h": 0.3}]}',
+    ["ComicInfo.xml"] = "<ComicInfo><Manga>YesAndRightToLeft</Manga></ComicInfo>",
 }
+
+local EXTRACT_COUNT = {}
 
 package.preload["ffi/archiver"] = function()
     return {
@@ -181,7 +202,10 @@ package.preload["ffi/archiver"] = function()
                             return ENTRIES[i]
                         end
                     end,
-                    extractToMemory = function(_, path) return CONTENT[path] end,
+                    extractToMemory = function(_, path)
+                        EXTRACT_COUNT[path] = (EXTRACT_COUNT[path] or 0) + 1
+                        return CONTENT[path]
+                    end,
                     close = function() end,
                 }
             end,
@@ -230,5 +254,97 @@ test("reader caches a malformed document once", function()
     assert_nil(reader:panelsForPage(3), "malformed -> nil")
     assert_nil(reader:panelsForPage(3), "still nil")
     CONTENT["cbxy/page-003.json"] = original
+    reader:close()
+end)
+
+local function with_content(key, value, fn)
+    local original = CONTENT[key]
+    CONTENT[key] = value
+    local ok, err = pcall(fn)
+    CONTENT[key] = original
+    if not ok then error(err, 0) end
+end
+
+test("reader exposes a page reading direction without touching panel order", function()
+    if not _G.HAS_JSON then skip("reader exposes a page reading direction without touching panel order", "no JSON library") return end
+    with_content("cbxy/page-001.json",
+        '{"readingDirection":"rtl","panels":[' ..
+        '{"x":0.55,"y":0.5,"w":0.45,"h":0.45},' ..
+        '{"x":0.0,"y":0.0,"w":0.45,"h":0.4}]}', function()
+            local reader = Cbxy.Reader:new()
+            reader:open("/books/fake.cbz")
+            assert_eq("rtl", reader:directionForPage(1), "page direction")
+            local panels = reader:panelsForPage(1)
+            assert_eq(2, #panels, "panels kept")
+            assert_near(0.55, panels[1].x, "authored order kept")
+            reader:close()
+        end)
+end)
+
+test("reader derives a document-wide direction from page documents", function()
+    if not _G.HAS_JSON then skip("reader derives a document-wide direction from page documents", "no JSON library") return end
+    with_content("cbxy/page-001.json", '{"panels":[{"x":0,"y":0,"w":1,"h":1}]}', function()
+        with_content("cbxy/page-002.json", '{"readingDirection":"rtl","panels":[]}', function()
+            local reader = Cbxy.Reader:new()
+            reader:open("/books/fake.cbz")
+            assert_eq("rtl", reader:documentReadingDirection(), "default")
+            assert_nil(reader:directionForPage(1), "page 1 has no direction")
+            assert_eq("rtl", reader:directionForPage(2), "page 2 direction")
+            assert_eq("rtl", reader:documentReadingDirection(), "cached")
+            reader:close()
+        end)
+    end)
+end)
+
+test("reader ignores unknown page directions", function()
+    if not _G.HAS_JSON then skip("reader ignores unknown page directions", "no JSON library") return end
+    with_content("cbxy/page-001.json", '{"readingDirection":"sideways","panels":[]}', function()
+        local reader = Cbxy.Reader:new()
+        reader:open("/books/fake.cbz")
+        assert_nil(reader:directionForPage(1), "unknown -> nil")
+        assert_nil(reader:documentReadingDirection(), "no document default")
+        reader:close()
+    end)
+end)
+
+test("reader reads a ComicInfo fallback", function()
+    local reader = Cbxy.Reader:new()
+    reader:open("/books/fake.cbz")
+    assert_eq("rtl", reader:comicInfoDirection(), "YesAndRightToLeft")
+    assert_eq("rtl", reader:comicInfoDirection(), "cached")
+    reader:close()
+end)
+
+test("reader uses a bounded default document cache", function()
+    local reader = Cbxy.Reader:new()
+    assert_eq(Cbxy.DOC_CACHE_CAPACITY, reader._cache.capacity, "capacity")
+    assert_eq(8, reader._cache.capacity, "default capacity")
+end)
+
+test("reader bounds its document cache", function()
+    if not _G.HAS_JSON then skip("reader bounds its document cache", "no JSON library") return end
+    local reader = Cbxy.Reader:new({ doc_cache_capacity = 2 })
+    reader:open("/books/fake.cbz")
+
+    reader:panelsForPage(1)
+    reader:panelsForPage(2)
+    reader:panelsForPage(3)
+
+    assert_eq(2, reader._cache:size(), "bounded")
+    reader:close()
+end)
+
+test("reader re-parses an evicted document", function()
+    if not _G.HAS_JSON then skip("reader re-parses an evicted document", "no JSON library") return end
+    local reader = Cbxy.Reader:new({ doc_cache_capacity = 1 })
+    reader:open("/books/fake.cbz")
+
+    reader:panelsForPage(1)
+    local before = EXTRACT_COUNT["cbxy/page-001.json"] or 0
+    reader:panelsForPage(2) -- evicts page 1
+    reader:panelsForPage(1)
+
+    assert_true((EXTRACT_COUNT["cbxy/page-001.json"] or 0) > before, "re-parsed")
+    assert_eq(1, reader._cache:size(), "still bounded")
     reader:close()
 end)

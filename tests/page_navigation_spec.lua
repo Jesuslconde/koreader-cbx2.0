@@ -81,6 +81,11 @@ local function new_plugin(panels_by_page, updates_per_turn)
     plugin._is_switching = false
     plugin.reading_direction_override = "ltr"
     plugin.panelzoom_tap_forward_zone = "auto"
+    -- Keep these tests independent from the archive reader: direction resolution
+    -- is covered by direction_spec.lua and cbxy_spec.lua.
+    plugin.resolveReadingDirection = function(self)
+        return self.reading_direction_override or "ltr", "plugin"
+    end
 
     local view = { state = { page = 1 } }
     local paging = { current_page = 1 }
@@ -176,4 +181,81 @@ test("a duplicate PageUpdate does not flip a backward turn to the first panel", 
     UIManager:run()
     assert_eq(1, p.displayed.page, "page")
     assert_eq(4, p.displayed.index, "panel index")
+end)
+
+test("rtl advances with the left edge and rewinds with the right edge", function()
+    local p = new_plugin(PANELS)
+    p.reading_direction_override = "rtl"
+
+    p:handleTapLeft()
+    UIManager:run()
+    assert_eq(2, p.displayed.page, "same page")
+    assert_eq(2, p.displayed.index, "forward one panel")
+
+    p:enterPage(2)
+    p:handleTapRight()
+    UIManager:run()
+    assert_eq(1, p.displayed.page, "back one page")
+    assert_eq(4, p.displayed.index, "last panel")
+end)
+
+test("ttb keeps the left edge as backward", function()
+    local p = new_plugin(PANELS)
+    p.reading_direction_override = "ttb"
+    p:handleTapLeft()
+    UIManager:run()
+    assert_eq(1, p.displayed.page, "page")
+    assert_eq(4, p.displayed.index, "panel index")
+end)
+
+test("a document direction overrides the plugin setting", function()
+    local p = new_plugin(PANELS)
+    p.reading_direction_override = "ltr"
+    p.resolveReadingDirection = function(self) return "rtl", "document" end
+
+    p:handleTapLeft()
+    UIManager:run()
+    assert_eq(2, p.displayed.page, "same page")
+    assert_eq(2, p.displayed.index, "forward one panel")
+end)
+
+test("page, document, ComicInfo and plugin directions resolve in order", function()
+    local p = new_plugin(PANELS)
+    p.resolveReadingDirection = nil -- use the real resolver
+    p._cbxy_doc_path = "test.cbz"
+    p._cbxy_reader = {
+        directionForPage = function(_, page) if page == 2 then return "rtl" end end,
+        documentReadingDirection = function() return "ltr" end,
+        comicInfoDirection = function() return "ttb" end,
+    }
+
+    local direction, source = p:resolveReadingDirection(2)
+    assert_eq("rtl", direction, "page wins")
+    assert_eq("page", source, "page source")
+
+    direction, source = p:resolveReadingDirection(1)
+    assert_eq("ltr", direction, "document default")
+    assert_eq("document", source, "document source")
+
+    p._cbxy_reader.documentReadingDirection = function() return nil end
+    direction, source = p:resolveReadingDirection(1)
+    assert_eq("ttb", direction, "ComicInfo")
+    assert_eq("comicinfo", source, "ComicInfo source")
+
+    p._cbxy_reader.comicInfoDirection = function() return nil end
+    p._comicinfo_direction_checked = false
+    p.reading_direction_override = "rtl"
+    direction, source = p:resolveReadingDirection(1)
+    assert_eq("rtl", direction, "plugin fallback")
+    assert_eq("plugin", source, "plugin source")
+end)
+
+test("loading a document clears the previous panel cache", function()
+    local p = new_plugin(PANELS)
+    p._panel_cache = { ["old.cbz"] = { ["rtl:portrait"] = {} } }
+
+    p:onCbxyDocumentLoaded()
+
+    assert_nil(p._panel_cache["old.cbz"], "old document cache cleared")
+    assert_eq(0, next(p._panel_cache) and 1 or 0, "cache empty")
 end)

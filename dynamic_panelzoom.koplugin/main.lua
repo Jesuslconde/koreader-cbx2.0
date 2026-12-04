@@ -15,6 +15,8 @@ local DataStorage = require("datastorage")
 local ConfirmBox = require("ui/widget/confirmbox")
 local Cbxy = require("cbxy")
 local RowGroups = require("rowgroups")
+local Direction = require("reading_direction")
+local BoundedCache = require("bounded_cache")
 
 local USER_SETTINGS = {
     reading_direction_override = "ltr", -- User override for reading direction (rtl/ltr)
@@ -38,7 +40,8 @@ local PanelZoomIntegration = WidgetContainer:extend{
     last_page_seen = -1,
     tap_navigation_enabled = true,
     tap_zones = { left = 0.3, right = 0.7 },
-    _panel_cache = {}, -- Cache JSON per document
+    _panel_cache = {}, -- Bounded LRU cache per document/direction/orientation
+    panel_cache_capacity = 8, -- Pages of computed panel layouts kept per cache
     _preloaded_image = nil, -- Pre-rendered next panel
     _preloaded_panel_index = nil, -- Index of preloaded panel
     _is_switching = false, -- Debounce guard to prevent fast tap issues
@@ -51,9 +54,13 @@ local PanelZoomIntegration = WidgetContainer:extend{
     _json_available = false, -- Track if JSON is available for current document
     _cbxy_reader = nil, -- CBXY reader for the current document
     _cbxy_doc_path = nil,
+    _cbxy_failed_path = nil, -- remember a failed open so taps do not retry it
     _cbxy_available = false,
     _panel_source = nil, -- "cbxy" | "detected" for the panels in use
     _resume = nil, -- { page = n, index = m } remembered panel for this document
+    _document_reading_direction = nil, -- document-wide direction from CBXY metadata
+    _comicinfo_direction = nil, -- fallback from ComicInfo.xml
+    _comicinfo_direction_checked = false,
 }
 
 function PanelZoomIntegration:savePluginSettings()
@@ -126,9 +133,13 @@ function PanelZoomIntegration:resetSettingsToDefault()
     UIManager:show(reset_dialog)
 end
 
+function PanelZoomIntegration:clearPanelCache()
+    self._panel_cache = {}
+end
+
 function PanelZoomIntegration:invalidatePanelCache()
     -- Clear all caches globally so next panel invocation re-sorts
-    self._panel_cache = {}
+    self:clearPanelCache()
     self.current_panels = {}
     self:refreshCurrentPanelIfActive()
 end
@@ -146,6 +157,7 @@ function PanelZoomIntegration:init()
     self.onCloseDocument = function()
         self:saveResumePosition()
         self:closeCbxyReader()
+        self:clearPanelCache()
     end
     
     -- Page change handler: event-driven panel transitions
@@ -177,13 +189,57 @@ function PanelZoomIntegration:init()
     self:setupPanelZoomMenuIntegration()
 end
 
--- Get effective reading direction (override takes precedence over JSON)
-function PanelZoomIntegration:getEffectiveReadingDirection()
-    -- No longer use a non-existent JSON property. Default is ltr unless overridden.
-    if self.reading_direction_override then
-        return self.reading_direction_override
+-- === Reading direction ======================================================
+-- The comic itself can declare its direction. Precedence: the current page's
+-- CBXY `readingDirection`, the document-wide value, ComicInfo.xml, then the
+-- plugin's manual setting. The manual LTR/RTL choices remain as a fallback for
+-- documents that carry no direction at all.
+
+function PanelZoomIntegration:cbxyDirectionFor(page)
+    local reader = self:cbxyReader()
+    if not reader then return nil end
+    return reader:directionForPage(page)
+end
+
+function PanelZoomIntegration:documentReadingDirection()
+    -- Ask the reader every time: it caches the scan, and a page parsed later
+    -- can still supply the document-wide default after the initial bounded
+    -- scan found none.
+    local reader = self:cbxyReader()
+    self._document_reading_direction = reader and reader:documentReadingDirection() or nil
+    return self._document_reading_direction
+end
+
+function PanelZoomIntegration:comicInfoDirection()
+    if self._comicinfo_direction_checked then
+        return self._comicinfo_direction
     end
-    return "ltr"
+    local reader = self:cbxyReader()
+    self._comicinfo_direction_checked = true
+    self._comicinfo_direction = reader and reader:comicInfoDirection() or nil
+    return self._comicinfo_direction
+end
+
+--[[--
+Returns the effective direction and where it came from (`page`, `document`,
+`comicinfo`, `plugin` or `default`).
+--]]
+function PanelZoomIntegration:resolveReadingDirection(page)
+    local page_direction = Direction.normalize(page and self:cbxyDirectionFor(page) or nil)
+    if page_direction then
+        return page_direction, "page"
+    end
+    return Direction.resolve(
+        nil,
+        self:documentReadingDirection(),
+        self:comicInfoDirection(),
+        self.reading_direction_override
+    )
+end
+
+function PanelZoomIntegration:getEffectiveReadingDirection(page)
+    local direction = self:resolveReadingDirection(page)
+    return direction or "ltr"
 end
 
 -- === Embedded CBXY metadata =================================================
@@ -194,6 +250,7 @@ end
 function PanelZoomIntegration:onCbxyDocumentLoaded()
     self._panel_source = nil
     self._resume = nil
+    self:clearPanelCache()
     self:closeCbxyReader()
     if self.ui and self.ui.doc_settings then
         self._resume = self.ui.doc_settings:readSetting("dynamic_panelzoom_resume")
@@ -220,18 +277,24 @@ function PanelZoomIntegration:closeCbxyReader()
     end
     self._cbxy_reader = nil
     self._cbxy_doc_path = nil
+    self._cbxy_failed_path = nil
     self._cbxy_available = false
+    self._document_reading_direction = nil
+    self._comicinfo_direction = nil
+    self._comicinfo_direction_checked = false
 end
 
 function PanelZoomIntegration:cbxyReader()
     local path = self:candidateDocumentPath()
     if not path or not self:isCbxyCandidate() then return nil end
+    if self._cbxy_failed_path == path then return nil end
     if self._cbxy_reader and self._cbxy_doc_path == path then
         return self._cbxy_reader
     end
     self:closeCbxyReader()
     local reader = Cbxy.Reader:new()
     if not reader:open(path) then
+        self._cbxy_failed_path = path
         return nil
     end
 
@@ -245,6 +308,7 @@ function PanelZoomIntegration:cbxyReader()
         logger.warn(string.format(
             "DynamicPanelZoom: CBXY page count mismatch (archive %d, reader %d) — disabling CBXY for this file; update the extension list in cbxy.lua",
             reader:pageCount(), doc_pages))
+        self._cbxy_failed_path = path
         reader:close()
         return nil
     end
@@ -267,6 +331,14 @@ function PanelZoomIntegration:refreshCbxyState()
         end
     end
     self._cbxy_available = available
+    if available then
+        -- Resolve once here so the menu and the first panel share the cached
+        -- value instead of reopening the archive from each caller.
+        self._document_reading_direction = reader:documentReadingDirection()
+        if self._document_reading_direction then
+            logger.info("DynamicPanelZoom: embedded reading direction is " .. self._document_reading_direction)
+        end
+    end
 end
 
 --[[--
@@ -466,7 +538,7 @@ function PanelZoomIntegration:handleTapRight()
     UIManager:scheduleIn(0.3, function() self._is_switching = false end)
     
     local tap_forward_zone = self.panelzoom_tap_forward_zone or "auto"
-    local reading_dir = self:getEffectiveReadingDirection()
+    local reading_dir = self:getEffectiveReadingDirection(self:getSafePageNumber())
     local is_rtl = reading_dir == "rtl"
     
     logger.info(string.format("DynamicPanelZoom: handleTapRight index=%d, is_rtl=%s, reading_dir=%s", 
@@ -518,7 +590,7 @@ function PanelZoomIntegration:handleTapLeft()
     UIManager:scheduleIn(0.3, function() self._is_switching = false end)
     
     local tap_forward_zone = self.panelzoom_tap_forward_zone or "auto"
-    local reading_dir = self:getEffectiveReadingDirection()
+    local reading_dir = self:getEffectiveReadingDirection(self:getSafePageNumber())
     local is_rtl = reading_dir == "rtl"
     
     logger.info(string.format("DynamicPanelZoom: handleTapLeft index=%d, is_rtl=%s, reading_dir=%s", 
@@ -590,13 +662,9 @@ function PanelZoomIntegration:preloadNextPanel()
     -- Clean up any existing preloaded image
     self:cleanupPreloadedImage()
     
-    local reading_dir = self:getEffectiveReadingDirection()
-    local is_rtl = reading_dir == "rtl"
-    
-    -- In absolute terms, "next" means index+1 (if LTR) or index-1 (if RTL)
-    -- Actually, wait: the index IS correctly sorted in importToggleZoomPanels based on reading direction!
-    -- Yes, the array is ALWAYS sorted so that index 1 is the START and index N is the END of the page.
-    -- So "next panel in logical reading order" is always index + 1!
+    -- In absolute terms, "next" means index+1: the array is always sorted so
+    -- that index 1 is the start and index N is the end of the page, whichever
+    -- reading direction was used to build it.
     local next_panel_index = self.current_panel_index + 1
     
     -- Check if there's a next panel to preload
@@ -991,17 +1059,22 @@ function PanelZoomIntegration:importToggleZoomPanels()
     if not doc_path then return end
 
     local page_idx = self:getSafePageNumber()
-    local reading_dir = self:getEffectiveReadingDirection()
+    local reading_dir = self:getEffectiveReadingDirection(page_idx)
     -- The orientation changes what a "unit" is (a row instead of a panel), so it
     -- is part of the cache key: the same page must not collide across rotations.
     local cache_key = reading_dir .. (self:isLandscape() and ":landscape" or ":portrait")
 
     if not self._panel_cache[doc_path] then self._panel_cache[doc_path] = {} end
-    if not self._panel_cache[doc_path][cache_key] then self._panel_cache[doc_path][cache_key] = {} end
+    local page_cache = self._panel_cache[doc_path][cache_key]
+    if not page_cache then
+        page_cache = BoundedCache:new(self.panel_cache_capacity or 8)
+        self._panel_cache[doc_path][cache_key] = page_cache
+    end
 
-    if self._panel_cache[doc_path][cache_key][page_idx] then
+    local cached = page_cache:get(page_idx)
+    if cached ~= nil then
         logger.info(string.format("DynamicPanelZoom: Using cached %s panels for page %d", cache_key, page_idx))
-        self.current_panels = self._panel_cache[doc_path][cache_key][page_idx]
+        self.current_panels = cached
         return
     end
 
@@ -1027,7 +1100,7 @@ function PanelZoomIntegration:importToggleZoomPanels()
 
     panels = self:maybeGroupRows(panels)
     self.current_panels = panels
-    self._panel_cache[doc_path][cache_key][page_idx] = panels
+    page_cache:set(page_idx, panels)
 
     if #panels > 0 then
         logger.info(string.format(
@@ -1159,7 +1232,7 @@ function PanelZoomIntegration:analyzePageForPanels(pageno)
     if kc.free then kc:free() end
     
     -- Sort panels based on reading direction (Manga TR->BL)
-    local effective_dir = self:getEffectiveReadingDirection()
+    local effective_dir = self:getEffectiveReadingDirection(pageno)
     table.sort(panels, function(a, b)
         -- We want to sort primarily top-to-bottom, and secondarily according to direction
         -- If their y ranges overlap significantly, they are on the same "row"
@@ -1366,7 +1439,7 @@ function PanelZoomIntegration:analyzePageForPanelsExperimental(pageno)
     end
 
     -- 4.3 Sort each row horizontally and 4.4 Concatenate
-    local effective_dir = self:getEffectiveReadingDirection()
+    local effective_dir = self:getEffectiveReadingDirection(pageno)
     local final_panels = {}
     
     for row_idx, row in ipairs(rows) do
@@ -1685,7 +1758,7 @@ function PanelZoomIntegration:displayCurrentPanel()
     -- Reuse existing viewer if available instead of closing to prevent flash of full page
     if self._current_imgviewer then 
         logger.info("DynamicPanelZoom: Updating existing PanelViewer")
-        self._current_imgviewer:updateReadingDirection(self:getEffectiveReadingDirection())
+        self._current_imgviewer:updateReadingDirection(self:getEffectiveReadingDirection(page))
         self._current_imgviewer:updateCustomPosition(custom_position)
         self._current_imgviewer:updatePanelAspectRatio(panel_aspect_ratio)
         if self._current_imgviewer.updateBackground then
@@ -1707,7 +1780,7 @@ function PanelZoomIntegration:displayCurrentPanel()
         image = image,
         fullscreen = true,
         buttons_visible = false,
-        reading_direction = self:getEffectiveReadingDirection(),
+        reading_direction = self:getEffectiveReadingDirection(page),
         background = self.panel_background,
         custom_position = custom_position,  -- Pass custom position for center matching
         panel_aspect_ratio = panel_aspect_ratio,  -- Pass panel aspect ratio for border logic
@@ -1776,14 +1849,56 @@ function PanelZoomIntegration:setupPanelZoomMenuIntegration()
         -- Override genPanelZoomMenu to include our reading direction options
         self.ui.highlight.genPanelZoomMenu = function()
             local menu_items = self._original_genPanelZoomMenu(self.ui.highlight)
-            
+
+            local function direction_label(direction)
+                if direction == "rtl" then return _("Right-to-Left (RTL)") end
+                if direction == "ttb" then return _("Top-to-Bottom (TTB)") end
+                return _("Left-to-Right (LTR)")
+            end
+
+            local function direction_source_label(source)
+                if source == "page" then return _("page metadata") end
+                if source == "document" then return _("document metadata") end
+                if source == "comicinfo" then return _("ComicInfo.xml") end
+                if source == "plugin" then return _("plugin setting") end
+                return _("default")
+            end
+
+            local function effective_direction()
+                return self:resolveReadingDirection(self:getSafePageNumber())
+            end
+
+            -- A direction declared inside the comic is authoritative. Keep the
+            -- manual choices visible for discoverability, but grey them out so
+            -- it is obvious they are not in use for this document.
+            local function embedded_direction()
+                local _, source = effective_direction()
+                return source == "page" or source == "document" or source == "comicinfo"
+            end
+
+            local effective, source = effective_direction()
+            local menu_text = _("Reading direction")
+            if embedded_direction() then
+                menu_text = string.format(_("Reading direction: %s (from %s)"),
+                    direction_label(effective), direction_source_label(source))
+            end
+
             -- Add reading direction submenu at the beginning
             table.insert(menu_items, 1, {
-                text = _("Reading direction"),
+                text = menu_text,
                 sub_item_table = {
                     {
+                        text = string.format(_("Effective: %s (%s)"),
+                            direction_label(effective), direction_source_label(source)),
+                        enabled_func = function() return false end,
+                        separator = true,
+                    },
+                    {
                         text = _("Left-to-Right (LTR)"),
+                        help_text = _("Used only when the document does not declare a reading direction."),
+                        enabled_func = function() return not embedded_direction() end,
                         checked_func = function()
+                            if embedded_direction() then return false end
                             return self.reading_direction_override == "ltr" or self.reading_direction_override == nil
                         end,
                         callback = function()
@@ -1795,7 +1910,10 @@ function PanelZoomIntegration:setupPanelZoomMenuIntegration()
                     },
                     {
                         text = _("Right-to-Left (RTL)"),
+                        help_text = _("Used only when the document does not declare a reading direction."),
+                        enabled_func = function() return not embedded_direction() end,
                         checked_func = function()
+                            if embedded_direction() then return false end
                             return self.reading_direction_override == "rtl"
                         end,
                         callback = function()
@@ -2097,7 +2215,8 @@ function PanelZoomIntegration:refreshCurrentPanelIfActive()
         
         -- Propagate reading direction immediately
         if self._current_imgviewer.updateReadingDirection then
-            self._current_imgviewer:updateReadingDirection(self:getEffectiveReadingDirection())
+            self._current_imgviewer:updateReadingDirection(
+                self:getEffectiveReadingDirection(self:getSafePageNumber()))
         end
         self:displayCurrentPanel()
     end

@@ -1,7 +1,7 @@
 --[[--
 CBXY embedded panel metadata.
 
-A comic can ship authored panel geometry as CBXY v0.1.0 page documents inside a
+A comic can ship authored panel geometry as CBXY v0.2 page documents inside a
 reserved `cbxy/` directory of the archive, mirroring each page path:
 
     MyComic.cbz
@@ -16,12 +16,16 @@ reserved `cbxy/` directory of the archive, mirroring each page path:
 Each document looks like:
 
     {"page": "page-001.jpg", "width": 1680, "height": 2583,
+     "readingDirection": "rtl",
      "panels": [{"x": 0.035, "y": 0.058, "w": 0.388, "h": 0.286}, ...]}
 
 Coordinates are normalized fractions with the origin at the top-left, and the
-array order is the reading order. Panels are returned exactly as authored — no
-re-ordering, merging or dividing — in the `{x, y, w, h}` form this plugin
-already uses, so nothing needs converting.
+array order is the reading order. `readingDirection` is an optional, advisory
+hint (`ltr`, `rtl` or `ttb`): it never changes the authored panel order, but it
+tells the plugin which edge advances and how pages without authored panels
+should be sorted. Panels are returned exactly as authored — no re-ordering,
+merging or dividing — in the `{x, y, w, h}` form this plugin already uses, so
+nothing needs converting.
 
 A missing document means "detect with the built-in engine"; an explicit
 `"panels": []` means "show the whole page" and suppresses detection for that
@@ -33,8 +37,15 @@ name if both agree.
 --]]
 
 local logger = require("logger")
+local Direction = require("reading_direction")
+local BoundedCache = require("bounded_cache")
 
 local Cbxy = {}
+
+-- Keep only a handful of parsed page documents in memory. Reading a page turns
+-- to its neighbours, so eight is plenty; evicted pages are simply re-parsed
+-- from the archive.
+Cbxy.DOC_CACHE_CAPACITY = 8
 
 -- Extensions MuPDF treats as pages.
 --
@@ -51,6 +62,11 @@ local PAGE_EXTENSIONS = {
 }
 
 local METADATA_DIR = "cbxy/"
+local COMIC_INFO_NAME = "comicinfo.xml"
+-- Bounded scan for the document-wide default. Producers should put
+-- `readingDirection` on every page document, so a handful is enough to find it
+-- without parsing a whole library page at document open.
+local DIRECTION_SCAN_LIMIT = 8
 
 -- MuPDF's `cbz_strnatcmp`: case-insensitive natural comparison, where runs of
 -- digits compare as numbers. Reimplemented so our ordering is identical to the
@@ -189,7 +205,11 @@ function Cbxy.fromTable(dto)
     local raw = dto.panels
     if type(raw) ~= "table" then return nil end
 
-    if next(raw) == nil then return { panels = {} } end
+    local reading_direction = Direction.normalize(dto.readingDirection)
+
+    if next(raw) == nil then
+        return { panels = {}, reading_direction = reading_direction }
+    end
 
     local panels = {}
     for _i, entry in ipairs(raw) do
@@ -200,7 +220,7 @@ function Cbxy.fromTable(dto)
     -- A non-empty array whose boxes are all unusable is malformed metadata, not an
     -- intentional "whole page": let the caller fall back to detection.
     if #panels == 0 then return nil end
-    return { panels = panels }
+    return { panels = panels, reading_direction = reading_direction }
 end
 
 --[[--
@@ -242,7 +262,12 @@ function Cbxy.Reader:new(o)
     local reader = o or {}
     reader.page_names = {}
     reader.metadata = {}  -- lowercased normalized path -> real entry path
-    reader._cache = {}    -- entry path -> {panels=...} | false
+    reader._cache = BoundedCache:new(reader.doc_cache_capacity or Cbxy.DOC_CACHE_CAPACITY)
+    reader.comicinfo_entry = nil
+    reader._document_direction = nil
+    reader._document_direction_checked = false
+    reader._comicinfo_direction = nil
+    reader._comicinfo_direction_checked = false
     return setmetatable(reader, Cbxy.Reader)
 end
 
@@ -252,6 +277,8 @@ function Cbxy.Reader:open(path)
         logger.warn("CBXY: ffi/archiver is not available on this build")
         return false
     end
+
+    self._cache:clear()
 
     self.arc = Archiver.Reader:new()
     local opened = self.arc:open(path)
@@ -263,10 +290,15 @@ function Cbxy.Reader:open(path)
 
     for entry in self.arc:iterate() do
         if entry.mode == "file" then
+            local normalized = Cbxy.normalizePath(entry.path)
             if Cbxy.isPageEntry(entry.path) then
                 self.page_names[#self.page_names + 1] = entry.path
             elseif Cbxy.isMetadataEntry(entry.path) then
-                self.metadata[Cbxy.normalizePath(entry.path):lower()] = entry.path
+                self.metadata[normalized:lower()] = entry.path
+            elseif normalized:lower() == COMIC_INFO_NAME and not self.comicinfo_entry then
+                -- ComicInfo.xml lives at the archive root. It is a fallback for
+                -- the reading direction when the CBXY page documents omit it.
+                self.comicinfo_entry = entry.path
             end
         end
     end
@@ -294,9 +326,13 @@ function Cbxy.Reader:pageName(index)
 end
 
 --[[--
-Authored panels for [index] (1-based), or nil when the page has no CBXY document.
+Parsed CBXY document for [index] (1-based), or nil when the page has none.
+
+Documents are cached, including the optional `reading_direction`. When a
+document declares one, it also becomes the document-wide default until another
+source provides a better one.
 --]]
-function Cbxy.Reader:panelsForPage(index)
+function Cbxy.Reader:pageDocument(index)
     local page_name = self.page_names[index]
     if not page_name then return nil end
 
@@ -304,26 +340,96 @@ function Cbxy.Reader:panelsForPage(index)
     local entry = self.metadata[wanted]
     if not entry then return nil end
 
-    local cached = self._cache[entry]
+    local cached = self._cache:get(entry)
     if cached == false then return nil end
-    if cached then return cached.panels end
+    if cached then
+        if cached.reading_direction and not self._document_direction then
+            self._document_direction = cached.reading_direction
+        end
+        return cached
+    end
 
     local ok, content = pcall(self.arc.extractToMemory, self.arc, entry)
     if not ok or type(content) ~= "string" then
         logger.warn("CBXY: could not read " .. tostring(entry))
-        self._cache[entry] = false
+        self._cache:set(entry, false)
         return nil
     end
 
     local parsed = Cbxy.parse(content)
     if not parsed then
         logger.warn("CBXY: ignoring malformed metadata in " .. tostring(entry))
-        self._cache[entry] = false
+        self._cache:set(entry, false)
         return nil
     end
 
-    self._cache[entry] = parsed
-    return parsed.panels
+    self._cache:set(entry, parsed)
+    if parsed.reading_direction and not self._document_direction then
+        self._document_direction = parsed.reading_direction
+    end
+    return parsed
+end
+
+--[[--
+Authored panels for [index] (1-based), or nil when the page has no CBXY document.
+--]]
+function Cbxy.Reader:panelsForPage(index)
+    local doc = self:pageDocument(index)
+    return doc and doc.panels
+end
+
+--[[--
+The page's own `readingDirection`, or nil when it has no document or does not
+declare one.
+--]]
+function Cbxy.Reader:directionForPage(index)
+    local doc = self:pageDocument(index)
+    return doc and doc.reading_direction
+end
+
+--[[--
+Document-wide direction: the first valid `readingDirection` found in the page
+documents. A page-level value still takes precedence over this default.
+--]]
+function Cbxy.Reader:documentReadingDirection()
+    if self._document_direction_checked then
+        return self._document_direction
+    end
+    self._document_direction_checked = true
+
+    -- A page document parsed earlier may already have supplied the default.
+    if self._document_direction then return self._document_direction end
+
+    local limit = math.min(self:pageCount(), DIRECTION_SCAN_LIMIT)
+    for index = 1, limit do
+        local direction = self:directionForPage(index)
+        if direction then
+            self._document_direction = direction
+            return direction
+        end
+    end
+    return self._document_direction
+end
+
+--[[--
+Reading direction declared by ComicInfo.xml, when the archive has one.
+--]]
+function Cbxy.Reader:comicInfoDirection()
+    if self._comicinfo_direction_checked then
+        return self._comicinfo_direction
+    end
+    self._comicinfo_direction_checked = true
+
+    if not self.comicinfo_entry then return nil end
+
+    local ok, content = pcall(self.arc.extractToMemory, self.arc, self.comicinfo_entry)
+    if not ok or type(content) ~= "string" then
+        logger.warn("CBXY: could not read " .. tostring(self.comicinfo_entry))
+        return nil
+    end
+
+    self._comicinfo_direction = Direction.fromComicInfo(content)
+    return self._comicinfo_direction
 end
 
 function Cbxy.Reader:close()
@@ -333,7 +439,12 @@ function Cbxy.Reader:close()
     self.arc = nil
     self.page_names = {}
     self.metadata = {}
-    self._cache = {}
+    self._cache:clear()
+    self.comicinfo_entry = nil
+    self._document_direction = nil
+    self._document_direction_checked = false
+    self._comicinfo_direction = nil
+    self._comicinfo_direction_checked = false
 end
 
 return Cbxy

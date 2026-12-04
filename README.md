@@ -21,7 +21,7 @@ No pre-processing, external scripts, or JSON files required — it analyzes the 
 - **🧪 Experimental Z-pattern sorting:** optional row-major ordering for irregular page layouts.
 - **🖥️ E-Ink friendly:** the full-screen viewer suppresses repaints and avoids full-page flashes.
 - **🌓 White or black panel background:** choose the color behind the panel; black also colors the frame/mask around the image for comfortable reading in the dark.
-- **📐 Embedded CBXY metadata (CBZ):** if a page ships authored panel geometry inside the file, those panels are used verbatim instead of being detected. No re-processing, no sidecar files.
+- **📐 Embedded CBXY metadata (CBZ):** if a page ships authored panel geometry inside the file, those panels are used verbatim instead of being detected. No re-processing, no sidecar files. An optional `readingDirection` (`ltr`, `rtl` or `ttb`) is honored when present.
 - **↔️ Landscape rows:** on a wide screen, the panels of a row are shown together as one unit instead of one narrow strip at a time.
 
 ## What this fork adds
@@ -38,6 +38,15 @@ This repository (`koreader-cbx2.0`) extends the original Dynamic Panel Zoom with
 - **Direction-preserving navigation across page boundaries:** turning past the
   last panel (or before the first) continues on the neighbouring page in the
   same direction, even when the page change is deferred.
+- **Per-document reading direction from metadata:** when a CBXY page declares
+  `readingDirection`, that value (or the document-wide default derived from it)
+  drives panel order, tap zones and hardware keys. The manual LTR/RTL setting is
+  only a fallback, and it is greyed out while the document declares a direction.
+  `ComicInfo.xml` (`<Manga>YesAndRightToLeft</Manga>`) is used as a secondary
+  fallback.
+- **Bounded caches:** parsed CBXY documents and computed panel layouts are kept
+  in small LRU caches (8 entries each), so memory stays flat during long reads
+  and when opening several comics.
 - **Swipe-safe panel view:** swipes and pans are swallowed while a panel is
   shown, so they cannot turn the page behind the viewer and skip content.
 - **WebP page support** when matching CBZ entries to CBXY documents.
@@ -66,6 +75,7 @@ MyComic.cbz
 
 ```json
 {"page": "page-001.jpg", "width": 1680, "height": 2583,
+ "readingDirection": "ltr",
  "panels": [{"x": 0.035, "y": 0.058, "w": 0.388, "h": 0.286}]}
 ```
 
@@ -77,6 +87,17 @@ Behaviour:
 - A page **without** a document keeps the on-the-fly detector.
 - An explicit `"panels": []` means "show the whole page" and suppresses
   detection for that page.
+- `"readingDirection": "ltr" | "rtl" | "ttb"` is optional and advisory: it
+  never changes the authored panel order. It selects which edge advances, how
+  the hardware keys behave, and how pages without CBXY are sorted. When a page
+  omits it, the first valid value in the comic becomes the document-wide
+  default. `ttb` is accepted as a vertical-reading hint.
+- When the document declares a direction, the plugin's manual LTR/RTL options
+  are shown disabled; they remain available for documents that do not declare
+  one.
+- If CBXY has no direction, `ComicInfo.xml` is consulted
+  (`YesAndRightToLeft` means RTL, `No` means LTR). The manual setting is the
+  final fallback.
 - Malformed metadata is ignored and falls back to detection.
 - Only **CBZ** is supported for now (CBR/CBT later). WebP pages are included in
   the page list.
@@ -121,6 +142,10 @@ Portrait behaviour is unchanged.
 3. Select **Reading direction**:
    - **Left-to-Right (LTR)** for Western comics
    - **Right-to-Left (RTL)** for Manga/Eastern comics
+
+   This is the fallback. If the comic declares `readingDirection` in its CBXY
+   metadata (or `ComicInfo.xml`), that value is used automatically and the
+   manual LTR/RTL options appear disabled for that document.
 4. **Next panel tap zone** (Optional): choose **Auto (based on reading direction)**, **Left side** or **Right side** if you prefer a fixed side to advance.
 5. **Standard panel settings** (Optional):
    - **Landscape: group each row into one view:** on a wide screen, show all panels of a row as one unit (see below).
@@ -155,7 +180,8 @@ Licensed under the MIT License.
 
 ## Tests
 
-The CBXY module has pure-Lua tests that run without KOReader:
+The CBXY, reading-direction and cache modules have pure-Lua tests that run
+without KOReader:
 
 ```bash
 lua tests/run.lua
