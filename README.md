@@ -14,8 +14,34 @@ No pre-processing, external scripts, or JSON files required — it analyzes the 
 - **⚡ Smart Pre-loading:** Renders the next panel in the background for zero-lag transitions.
 - **🔄 Reading Direction:** Supports Left-to-Right (Western) and Right-to-Left (Manga).
 - **🔍 Hold-to-Zoom Mode:** Long-press on any panel to instantly enter a free-zoom state with smart text padding to read cut-off speech bubbles or admire wide landscape art.
+- **🎛️ Custom tap zones:** choose which side of the screen advances to the next panel (Auto, Left side or Right side) instead of being tied to the reading direction.
+- **🔑 Hardware keys:** Page-turn buttons move between panels and the Back key exits panel view, including on touchless Kindles and Boox/Kobo devices.
+- **📍 Resume position:** the panel you stop on is remembered per document and restored when you reopen it.
+- **💾 Persistent settings:** every option is saved to the plugin's `settings.json` and restored on the next launch, with a one-tap reset to defaults.
+- **🧪 Experimental Z-pattern sorting:** optional row-major ordering for irregular page layouts.
+- **🖥️ E-Ink friendly:** the full-screen viewer suppresses repaints and avoids full-page flashes.
 - **📐 Embedded CBXY metadata (CBZ):** if a page ships authored panel geometry inside the file, those panels are used verbatim instead of being detected. No re-processing, no sidecar files.
 - **↔️ Landscape rows:** on a wide screen, the panels of a row are shown together as one unit instead of one narrow strip at a time.
+
+## What this fork adds
+
+This repository (`koreader-cbx2.0`) extends the original Dynamic Panel Zoom with:
+
+- **Embedded CBXY metadata**, following the layout proposed for CBXY v0.2: page
+  documents live inside the comic instead of in sidecar files. See
+  [Embedded CBXY metadata](#embedded-cbxy-metadata).
+- **Landscape row grouping**, so a row of panels fills a wide screen as one unit.
+  See [Landscape: one row per view](#landscape-one-row-per-view).
+- **Per-document resume**, storing the last panel in the document's `.sdr`
+  settings.
+- **Direction-preserving navigation across page boundaries:** turning past the
+  last panel (or before the first) continues on the neighbouring page in the
+  same direction, even when the page change is deferred.
+- **Swipe-safe panel view:** swipes and pans are swallowed while a panel is
+  shown, so they cannot turn the page behind the viewer and skip content.
+- **WebP page support** when matching CBZ entries to CBXY documents.
+- **Capped smart fill:** “Show adjacent page content” grows a panel by at most
+  20% per side, so a very tall screen cannot pull in the rows above and below.
 
 ## Embedded CBXY metadata
 
@@ -51,7 +77,8 @@ Behaviour:
 - An explicit `"panels": []` means "show the whole page" and suppresses
   detection for that page.
 - Malformed metadata is ignored and falls back to detection.
-- Only **CBZ** is supported for now (CBR/CBT later).
+- Only **CBZ** is supported for now (CBR/CBT later). WebP pages are included in
+  the page list.
 - The panel you stop on is remembered per document, so reopening returns to it.
   Progress sync (kosync) is page-level, as always.
 
@@ -93,18 +120,23 @@ Portrait behaviour is unchanged.
 3. Select **Reading direction**:
    - **Left-to-Right (LTR)** for Western comics
    - **Right-to-Left (RTL)** for Manga/Eastern comics
-4. **Standard panel settings** (Optional):
-   - **Show adjacent page content:** Toggle whether parts of the page outside the current panel are masked or visible. On a very tall phone screen this used to grow a wide panel by 2–3×, pulling in the rows above and below; growth is now capped at 20% per side, so it only adds a little context.
+4. **Next panel tap zone** (Optional): choose **Auto (based on reading direction)**, **Left side** or **Right side** if you prefer a fixed side to advance.
+5. **Standard panel settings** (Optional):
    - **Landscape: group each row into one view:** on a wide screen, show all panels of a row as one unit (see below).
+   - **Show adjacent page content:** Toggle whether parts of the page outside the current panel are masked or visible. On a very tall phone screen this used to grow a wide panel by 2–3×, pulling in the rows above and below; growth is now capped at 20% per side, so it only adds a little context.
    - **Padding around panel:** Adds a margin (`0%` to `10%`) around the detected panel for the standard panel view.
-5. **Hold-to-Zoom settings** (Optional):
+6. **Hold-to-Zoom settings** (Optional):
    - **Hold-to-Zoom padding:** Adds a safe margin (`2%` to `20%`) around the detected panel to capture overlapping speech bubbles when long-pressing.
    - **Initial zoom level:** Choose how the zoom mode starts (`1.0x Fit` to `2.0x Heavy Zoom`).
-6. **Navigation:**
+7. **Experimental features** (Optional):
+   - **Experimental Panel Sorting (Z-pattern):** sorts detected panels row by row. Useful for irregular layouts, but it can be worse than the default ordering on some pages.
+8. **Reset PanelZoom settings to default:** restores every option above and saves the defaults.
+9. **Navigation:**
    - Long-press on a panel to enable panel view.
    - Tap the **edges** of the screen to move between panels or pages.
    - **Hold (Long-press)** anywhere while viewing a panel to trigger the **Free Zoom Mode**.
    - Tap the **center** to exit panel view.
+   - On devices with physical buttons, **Page-turn** keys move between panels and **Back** exits panel view.
    - Swipes and pans are deliberately ignored while a panel is shown: KOReader binds them to page turns, and letting them through would change the page behind the viewer so that the next tap skipped it.
 
 ## Known Issues
