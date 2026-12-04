@@ -27,6 +27,7 @@ local USER_SETTINGS = {
     prefer_cbxy_metadata = true, -- Use authored CBXY panels when the file carries them
     landscape_group_rows = true, -- In landscape, show one row of panels per view
     smart_fill_max_expand = 0.20, -- Cap how far smart fill grows a panel, per side
+    panel_background = "white", -- Color behind the panel in panel view ("white" or "black")
 }
 
 local PanelZoomIntegration = WidgetContainer:extend{
@@ -106,6 +107,9 @@ function PanelZoomIntegration:resetSettingsToDefault()
 
             self:savePluginSettings()
             self:invalidatePanelCache()
+            if self._current_imgviewer and self._current_imgviewer.updateBackground then
+                self._current_imgviewer:updateBackground(self.panel_background)
+            end
 
             UIManager:close(reset_dialog)
             
@@ -1620,6 +1624,13 @@ function PanelZoomIntegration:switchToZoomMode()
         _center_y_ratio = (center.abs_y - expanded_rect.y) / expanded_rect.h,
     }
 
+    -- ImageViewer hardcodes a white frame; keep free-zoom consistent with the
+    -- selected panel background.
+    if self.panel_background == "black" and image_viewer.main_frame then
+        local Blitbuffer = require("ffi/blitbuffer")
+        image_viewer.main_frame.background = Blitbuffer.Color8(0)
+    end
+
     -- We just push the image_viewer on top of the UI stack. 
     -- The PanelViewer stays underneath. When image_viewer is closed, PanelViewer is instantly revealed without flashing the background page.
     UIManager:show(image_viewer)
@@ -1677,6 +1688,9 @@ function PanelZoomIntegration:displayCurrentPanel()
         self._current_imgviewer:updateReadingDirection(self:getEffectiveReadingDirection())
         self._current_imgviewer:updateCustomPosition(custom_position)
         self._current_imgviewer:updatePanelAspectRatio(panel_aspect_ratio)
+        if self._current_imgviewer.updateBackground then
+            self._current_imgviewer:updateBackground(self.panel_background)
+        end
         self._current_imgviewer:updateImage(image)
         self._current_imgviewer:update()
         
@@ -1694,6 +1708,7 @@ function PanelZoomIntegration:displayCurrentPanel()
         fullscreen = true,
         buttons_visible = false,
         reading_direction = self:getEffectiveReadingDirection(),
+        background = self.panel_background,
         custom_position = custom_position,  -- Pass custom position for center matching
         panel_aspect_ratio = panel_aspect_ratio,  -- Pass panel aspect ratio for border logic
         onTapRight = function() self:handleTapRight() end,
@@ -1732,6 +1747,14 @@ end
 function PanelZoomIntegration:setStandardMarginPercent(percent)
     self.standard_margin_percent = percent
     self:savePluginSettings()
+end
+
+function PanelZoomIntegration:setPanelBackground(color)
+    self.panel_background = color
+    self:savePluginSettings()
+    if self._current_imgviewer and self._current_imgviewer.updateBackground then
+        self._current_imgviewer:updateBackground(color)
+    end
 end
 
 function PanelZoomIntegration:setZoomMarginPercent(percent)
@@ -1843,6 +1866,22 @@ function PanelZoomIntegration:setupPanelZoomMenuIntegration()
                             self:refreshCurrentPanelIfActive()
                             self:savePluginSettings()
                         end,
+                    },
+                    {
+                        text = _("Panel background"),
+                        help_text = _("Color behind the panel in panel view. Black is easier on the eyes in the dark; it also colors the mask around the image."),
+                        sub_item_table = {
+                            {
+                                text = _("White (default)"),
+                                checked_func = function() return self.panel_background == "white" end,
+                                callback = function() self:setPanelBackground("white") end,
+                            },
+                            {
+                                text = _("Black"),
+                                checked_func = function() return self.panel_background == "black" end,
+                                callback = function() self:setPanelBackground("black") end,
+                            },
+                        },
                     },
                     {
                         text = _("Padding around panel"),

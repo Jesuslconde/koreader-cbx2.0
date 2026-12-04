@@ -33,6 +33,7 @@ local PanelViewer = InputContainer:extend{
     -- Panel-specific properties
     reading_direction = "ltr",
     panel_aspect_ratio = nil,  -- Panel aspect ratio from main.lua
+    background = "white",      -- "white" or "black"
     
     -- Callbacks for navigation
     onNext = nil,
@@ -282,19 +283,22 @@ function PanelViewer:paintTo(bb, x, y)
     local screen_h = Screen:getHeight()
     local white_color = Blitbuffer.Color8(255)
     local black_color = Blitbuffer.Color8(0)
-    
-    -- Paint entire background white
+    -- Black background is easier on the eyes in the dark. The frame around the
+    -- image follows the background so it does not become a bright outline.
+    local background_color = (self.background == "black") and black_color or white_color
+
+    -- Paint entire background
    -- Top
-bb:paintRect(0, 0, screen_w, screen_rect.y, white_color)
+bb:paintRect(0, 0, screen_w, screen_rect.y, background_color)
 -- Bottom
 bb:paintRect(0, screen_rect.y + screen_rect.h,
-             screen_w, screen_h - (screen_rect.y + screen_rect.h), white_color)
+             screen_w, screen_h - (screen_rect.y + screen_rect.h), background_color)
 -- Left
 bb:paintRect(0, screen_rect.y,
-             screen_rect.x, screen_rect.h, white_color)
+             screen_rect.x, screen_rect.h, background_color)
 -- Right
 bb:paintRect(screen_rect.x + screen_rect.w, screen_rect.y,
-             screen_w - (screen_rect.x + screen_rect.w), screen_rect.h, white_color)
+             screen_w - (screen_rect.x + screen_rect.w), screen_rect.h, background_color)
 
     
     -- KOADER MUFPDF LOGIC: Enable dithering for E-ink displays to prevent artifacts
@@ -306,11 +310,11 @@ bb:paintRect(screen_rect.x + screen_rect.w, screen_rect.y,
         bb:blitFrom(self._scaled_image_bb, screen_rect.x, screen_rect.y, 0, 0, screen_rect.w, screen_rect.h)
     end
     
-    -- Add white frame/border on top of the image
-    -- This creates a white outline that covers the image edges
+    -- Add a frame/border on top of the image, matching the background color.
+    -- This creates an outline that covers the image edges.
     local border_thickness = 50
     local side_thickness = 50  -- Reverted back to 30px outward
-    local border_color = white_color  -- Changed to white
+    local border_color = background_color
     
     -- Check if panel is square using screen rect aspect ratio
     -- The screen rect represents what's actually displayed, so that's what matters for border logic
@@ -456,6 +460,15 @@ function PanelViewer:updatePanelAspectRatio(ratio)
     self.panel_aspect_ratio = ratio
     self._is_dirty = true
     logger.info(string.format("PanelViewer: Panel aspect ratio updated to %.3f", ratio or 0))
+end
+
+function PanelViewer:updateBackground(color)
+    if color ~= "black" then color = "white" end
+    if self.background == color then return end
+    self.background = color
+    self._is_dirty = true
+    self:update()
+    logger.info(string.format("PanelViewer: Background set to %s", color))
 end
 
 function PanelViewer:freeResources()
