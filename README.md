@@ -105,6 +105,7 @@ Portrait behaviour is unchanged.
    - Tap the **edges** of the screen to move between panels or pages.
    - **Hold (Long-press)** anywhere while viewing a panel to trigger the **Free Zoom Mode**.
    - Tap the **center** to exit panel view.
+   - Swipes and pans are deliberately ignored while a panel is shown: KOReader binds them to page turns, and letting them through would change the page behind the viewer so that the next tap skipped it.
 
 ## Known Issues
 - **Full page mode Only:** If you use the plugin without full page view, you may see some repeated panels.

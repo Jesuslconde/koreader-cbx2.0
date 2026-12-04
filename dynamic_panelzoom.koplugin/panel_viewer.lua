@@ -88,7 +88,34 @@ function PanelViewer:setupTouchZones()
                     h = screen_height
                 }
             }
-        }
+        },
+        -- Swipes and pans must NOT reach the reader underneath: ReaderPaging binds
+        -- them to page turns, so a swipe in panel view would change the page behind
+        -- our back and the next edge tap would then skip that page. Consume them.
+        Swipe = {
+            GestureRange:new{
+                ges = "swipe",
+                range = Geom:new{ x = 0, y = 0, w = screen_width, h = screen_height }
+            }
+        },
+        MultiSwipe = {
+            GestureRange:new{
+                ges = "multiswipe",
+                range = Geom:new{ x = 0, y = 0, w = screen_width, h = screen_height }
+            }
+        },
+        Pan = {
+            GestureRange:new{
+                ges = "pan",
+                range = Geom:new{ x = 0, y = 0, w = screen_width, h = screen_height }
+            }
+        },
+        PanRelease = {
+            GestureRange:new{
+                ges = "pan_release",
+                range = Geom:new{ x = 0, y = 0, w = screen_width, h = screen_height }
+            }
+        },
     }
 
     -- Register hardware keys (Boox, Kindle, Kobo, etc.).
@@ -212,6 +239,13 @@ function PanelViewer:onHold(_, ges)
     if self.onHold then self.onHold() end
     return true
 end
+
+-- Swipes/pans are swallowed so they cannot turn the page in the reader below.
+-- Panel navigation is tap-based (edges) by design; see onTap above.
+function PanelViewer:onSwipe() return true end
+function PanelViewer:onMultiSwipe() return true end
+function PanelViewer:onPan() return true end
+function PanelViewer:onPanRelease() return true end
 
 function PanelViewer:onKeyNext()
     logger.info("PanelViewer: PgFwd key received, forwarding to next panel")

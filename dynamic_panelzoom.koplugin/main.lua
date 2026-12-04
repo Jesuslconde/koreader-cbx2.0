@@ -150,11 +150,7 @@ function PanelZoomIntegration:init()
     -- call to onGotoViewRel(), so we handle the panel transition.
     -- Otherwise it's a normal page change (user swipe, menu, etc.)
     self.onPageUpdate = function(_, new_page_no)
-        if self._is_changing_page then
-            self:_onPageChangeComplete(new_page_no)
-        else
-            self:checkAndIntegratePanelZoom()
-        end
+        self:handlePageUpdate(new_page_no)
     end
 
     -- Rotating changes the natural unit (a whole row in landscape), so the cached
@@ -295,6 +291,32 @@ function PanelZoomIntegration:resumePanelIndex(page, count)
     local index = tonumber(resume.index)
     if not index then return 1 end
     return math.max(1, math.min(count, math.floor(index)))
+end
+
+--[[--
+Handles a page change.
+
+Three cases: our own page turn (the flag is set), a page that changed through a
+path we don't drive, and ordinary updates.
+
+The middle case is what used to skip pages: ReaderPaging binds swipes and pans to
+page turns, and the panel viewer only consumed taps, so a swipe could turn the
+page behind it. The plugin kept showing the old page, and the next edge tap turned
+one more page — the page in between was never seen. Swipes are now swallowed by
+the viewer (panel_viewer.lua) and any remaining external change resyncs here.
+--]]
+function PanelZoomIntegration:handlePageUpdate(new_page_no)
+    if self._is_changing_page then
+        self:_onPageChangeComplete(new_page_no)
+    elseif self._current_imgviewer and new_page_no and new_page_no ~= self.last_page_seen then
+        logger.info(string.format(
+            "DynamicPanelZoom: page changed outside the plugin to %d, resyncing", new_page_no))
+        self._page_change_diff =
+            (new_page_no > (self.last_page_seen or new_page_no)) and 1 or -1
+        self:_onPageChangeComplete(new_page_no)
+    else
+        self:checkAndIntegratePanelZoom()
+    end
 end
 
 function PanelZoomIntegration:isLandscape()
